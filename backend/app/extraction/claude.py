@@ -112,19 +112,26 @@ def _translate_api_error(e: Exception) -> Exception:
     return e
 
 
-def _call(content: list[dict], *, model: str, system: str = _SYSTEM) -> str:
+def _call_ex(content: list[dict], *, model: str, system: str = _SYSTEM) -> tuple[str, str | None]:
+    """One Claude call. Returns (text, stop_reason); stop_reason is "max_tokens" if the reply
+    was cut off at the output limit (so the JSON in it is incomplete)."""
     client = _client()
     try:
         msg = client.messages.create(
             model=model,
-            max_tokens=2048,
+            max_tokens=config.ANTHROPIC_MAX_TOKENS,
             system=system,
             messages=[{"role": "user", "content": content}],
         )
     except Exception as e:
         raise _translate_api_error(e) from e
     # Concatenate any text blocks in the response.
-    return "".join(getattr(b, "text", "") for b in msg.content).strip()
+    text = "".join(getattr(b, "text", "") for b in msg.content).strip()
+    return text, getattr(msg, "stop_reason", None)
+
+
+def _call(content: list[dict], *, model: str, system: str = _SYSTEM) -> str:
+    return _call_ex(content, model=model, system=system)[0]
 
 
 def _extract(
@@ -141,17 +148,23 @@ def _extract(
     tags_block = {"type": "text", "text": _allowed_tags_block(allowed_by_category)}
     body = content + [tags_block]
 
-    last_raw = ""
+    last_raw, truncated = "", False
     for model in models:
-        last_raw = _call(body, model=model, system=system)
+        last_raw, stop = _call_ex(body, model=model, system=system)
+        truncated = stop == "max_tokens"
         try:
             return parse_extracted_json(last_raw)
         except ValueError:
             continue  # retry once
-    raise ExtractionError(
-        "Claude did not return valid recipe JSON. Opening the review screen so you can finish it.",
-        partial={"raw": last_raw[:2000]},
-    )
+    if truncated:
+        # The reply hit the output limit, so the JSON is incomplete — say so, rather than blaming Claude.
+        msg = (
+            "This recipe was too long for the importer's reply limit, so it was cut off. Opening the "
+            "review screen so you can finish it. (Raise ANTHROPIC_MAX_TOKENS in .env if this keeps happening.)"
+        )
+    else:
+        msg = "Claude did not return valid recipe JSON. Opening the review screen so you can finish it."
+    raise ExtractionError(msg, partial={"raw": last_raw[:2000]})
 
 
 # --------------------------------------------------------------------------- #

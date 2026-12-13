@@ -61,6 +61,10 @@ ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "").strip()
 # Default workhorse + fallback for messy/low-confidence extractions (spec §10).
 ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-haiku-4-5-20251001").strip()
 ANTHROPIC_FALLBACK_MODEL = os.environ.get("ANTHROPIC_FALLBACK_MODEL", "claude-sonnet-5").strip()
+# Most Claude can write back in one reply. A long recipe as JSON (many ingredients, notes, tags)
+# runs well past 2,000 tokens; a cap that's too low cuts the JSON off mid-way and the import fails with
+# "Claude did not return valid recipe JSON". You're only billed for tokens actually written.
+ANTHROPIC_MAX_TOKENS = int(os.environ.get("ANTHROPIC_MAX_TOKENS", "8192"))
 # Recipe generation (Chunk F, spec §18) is a reasoning task — use a stronger model than the
 # Haiku extraction default. Sonnet by default; configurable (escalate to Opus if you like).
 ANTHROPIC_BUILDER_MODEL = os.environ.get("ANTHROPIC_BUILDER_MODEL", "claude-sonnet-5").strip()
