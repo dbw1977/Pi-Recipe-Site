@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, FeaturedResponse, RecipeCard, TagCategory } from '../api';
 import Pager from '../components/Pager';
+import LoadError from '../components/LoadError';
 import SortSelect from '../components/SortSelect';
 import StarRating from '../components/StarRating';
 import { clampPage } from '../lib/paging';
@@ -19,6 +20,8 @@ export default function Library() {
   const [categories, setCategories] = useState<TagCategory[]>([]);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false); // the list request itself failed (not "no results")
+  const [attempt, setAttempt] = useState(0); // bump to re-request after a failure
   const [featured, setFeatured] = useState<FeaturedResponse | null>(null);
 
   const searching = !!debounced;
@@ -39,6 +42,7 @@ export default function Library() {
   useEffect(() => {
     let stale = false; // ignore a slow response that a newer request has overtaken
     setLoading(true);
+    setFailed(false);
     api
       .listRecipesPage({
         q: debounced || undefined,
@@ -61,6 +65,7 @@ export default function Library() {
         if (stale) return;
         setCards([]);
         setTotal(0);
+        setFailed(true);
       })
       .finally(() => {
         if (!stale) setLoading(false);
@@ -68,7 +73,7 @@ export default function Library() {
     return () => {
       stale = true;
     };
-  }, [debounced, activeTags, sort, pageSize, page]);
+  }, [debounced, activeTags, sort, pageSize, page, attempt]);
 
   // Any change to what's being listed starts again from the first page.
   const toggleTag = (id: number) => {
@@ -120,7 +125,7 @@ export default function Library() {
       {/* Sort + result count */}
       <div className="mb-4 flex items-center justify-between gap-3">
         <SortSelect value={sort} onChange={changeSort} searching={searching} />
-        {!loading && total > 0 && (
+        {!loading && !failed && total > 0 && (
           <span className="text-sm tabular-nums text-muted">
             {total} recipe{total === 1 ? '' : 's'}
           </span>
@@ -166,6 +171,8 @@ export default function Library() {
       {/* Grid */}
       {loading ? (
         <p className="py-16 text-center text-muted">Loading…</p>
+      ) : failed ? (
+        <LoadError what="recipes" onRetry={() => setAttempt((n) => n + 1)} />
       ) : cards.length === 0 ? (
         <EmptyState searching={!!debounced || activeTagCount > 0} />
       ) : (
@@ -176,7 +183,7 @@ export default function Library() {
         </div>
       )}
 
-      {!loading && (
+      {!loading && !failed && (
         <Pager
           total={total}
           page={page}

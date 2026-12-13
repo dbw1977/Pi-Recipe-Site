@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, PlaceCard, TagCategory } from '../api';
 import Pager from '../components/Pager';
+import LoadError from '../components/LoadError';
 import SortSelect from '../components/SortSelect';
 import { clampPage } from '../lib/paging';
 import { useListPaging } from '../lib/useListPaging';
@@ -25,6 +26,8 @@ export default function PlacesLibrary() {
   const [categories, setCategories] = useState<TagCategory[]>([]);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false); // the list request itself failed (not "no results")
+  const [attempt, setAttempt] = useState(0); // bump to re-request after a failure
 
   const searching = !!debounced;
   const { page, setPage, pageSize, sort, resetPage, changeSort, changeSize, goToPage } =
@@ -42,6 +45,7 @@ export default function PlacesLibrary() {
   useEffect(() => {
     let stale = false; // ignore a slow response that a newer request has overtaken
     setLoading(true);
+    setFailed(false);
     api
       .listPlacesPage({
         q: debounced || undefined,
@@ -64,6 +68,7 @@ export default function PlacesLibrary() {
         if (stale) return;
         setCards([]);
         setTotal(0);
+        setFailed(true);
       })
       .finally(() => {
         if (!stale) setLoading(false);
@@ -71,7 +76,7 @@ export default function PlacesLibrary() {
     return () => {
       stale = true;
     };
-  }, [debounced, activeTags, sort, pageSize, page]);
+  }, [debounced, activeTags, sort, pageSize, page, attempt]);
 
   // Any change to what's being listed starts again from the first page.
   const toggleTag = (id: number) => {
@@ -107,7 +112,7 @@ export default function PlacesLibrary() {
       {/* Sort + result count */}
       <div className="mb-3 flex items-center justify-between gap-3">
         <SortSelect value={sort} onChange={changeSort} searching={searching} />
-        {!loading && total > 0 && (
+        {!loading && !failed && total > 0 && (
           <span className="text-sm tabular-nums text-muted">
             {total} place{total === 1 ? '' : 's'}
           </span>
@@ -154,6 +159,8 @@ export default function PlacesLibrary() {
 
       {loading ? (
         <p className="py-16 text-center text-muted">Loading…</p>
+      ) : failed ? (
+        <LoadError what="places" onRetry={() => setAttempt((n) => n + 1)} />
       ) : cards.length === 0 ? (
         <EmptyState searching={!!debounced || activeTags.length > 0} />
       ) : (
@@ -164,7 +171,7 @@ export default function PlacesLibrary() {
         </div>
       )}
 
-      {!loading && (
+      {!loading && !failed && (
         <Pager
           total={total}
           page={page}
