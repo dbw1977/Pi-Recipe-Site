@@ -229,6 +229,28 @@ def drive_scan_endpoint():
     return summary
 
 
+class DriveFolderIn(BaseModel):
+    link: str
+
+
+@router.put("/drive/folder")
+def drive_set_folder(body: DriveFolderIn) -> dict:
+    """Choose the Drive folder to scan by pasting its link — no .env edit or restart."""
+    try:
+        with transaction() as conn:
+            name = drive.set_import_folder(conn, body.link)
+    except FeatureUnavailable as e:
+        raise HTTPException(status_code=400 if e.needs in ("folder link", "folder access") else 503, detail=e.message)
+    return {"name": name}
+
+
+@router.delete("/drive/folder")
+def drive_clear_folder() -> dict:
+    with transaction() as conn:
+        drive.clear_import_folder(conn)
+    return {"ok": True}
+
+
 # Connecting a Google account moved to /api/google/* (copy-paste code flow that works on a
 # headless LAN device). The old web-redirect endpoints were removed because Google rejects
 # non-https / non-localhost redirects like http://recipes.local.

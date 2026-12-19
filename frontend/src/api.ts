@@ -117,6 +117,7 @@ export interface GoogleStatus {
   authorized: boolean;
   reconnect_needed: boolean; // a sign-in is saved, but Google no longer accepts it
   drive_import_folder: boolean;
+  drive_import_folder_name?: string;
   drive_backup_folder: boolean;
   drive_import_ready: boolean;
   drive_backup_ready: boolean;
@@ -486,6 +487,16 @@ export const api = {
   },
 
   // --- Google account (OAuth; powers Drive import + Drive backup) ---
+  driveSetFolder(link: string): Promise<{ name: string }> {
+    return req<{ name: string }>('/api/imports/drive/folder', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ link }),
+    });
+  },
+  driveClearFolder(): Promise<{ ok: boolean }> {
+    return req<{ ok: boolean }>('/api/imports/drive/folder', { method: 'DELETE' });
+  },
   googleStatus(): Promise<GoogleStatus> {
     return req<GoogleStatus>('/api/google/status');
   },

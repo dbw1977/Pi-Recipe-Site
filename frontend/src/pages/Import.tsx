@@ -354,9 +354,28 @@ function DriveCard() {
   const [err, setErr] = useState<string | null>(null);
   const [summary, setSummary] = useState<DriveScanSummary | null>(null);
 
+  const [link, setLink] = useState('');
+  const [changing, setChanging] = useState(false);
+
+  const refresh = () => api.googleStatus().then(setGs).catch(() => setGs(null));
   useEffect(() => {
-    api.googleStatus().then(setGs).catch(() => setGs(null));
+    refresh();
   }, []);
+
+  const saveFolder = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.driveSetFolder(link);
+      setLink('');
+      setChanging(false);
+      await refresh();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const scan = async () => {
     setBusy(true);
@@ -376,20 +395,48 @@ function DriveCard() {
       title="From Google Drive"
       subtitle="Scan a Drive folder of saved recipes (bulk load)."
       disabled={!!gs && !gs.configured}
-      disabledHint="Needs a Google Desktop-app OAuth client (GOOGLE_CLIENT_SECRETS) + DRIVE_FOLDER_ID in your .env."
+      disabledHint="Needs a Google Desktop-app OAuth client (GOOGLE_CLIENT_SECRETS) in your .env."
     >
       {gs && !gs.authorized ? (
         <Link to="/settings" className="btn-primary block w-full text-center">
           Connect your Google account in Settings →
         </Link>
-      ) : gs && !gs.drive_import_folder ? (
-        <div className="rounded-lg bg-cream px-3 py-2 text-sm text-muted">
-          Connected — set <code>DRIVE_FOLDER_ID</code> in your .env to your Recipes folder, then restart.
+      ) : gs && (!gs.drive_import_folder || changing) ? (
+        <div className="space-y-2">
+          <p className="text-sm text-muted">
+            In Google Drive, right-click your recipes folder → Share → Copy link, then paste it here.
+          </p>
+          <div className="flex gap-2">
+            <input
+              value={link}
+              onChange={(e) => setLink(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && link.trim() && saveFolder()}
+              placeholder="https://drive.google.com/drive/folders/…"
+              inputMode="url"
+              className="min-w-0 flex-1 rounded-lg border-0 bg-white px-3 py-2.5 shadow-sm ring-1 ring-black/10 focus:outline-none focus:ring-2 focus:ring-ember/40"
+            />
+            <button onClick={saveFolder} disabled={busy || !link.trim()} className="btn-primary">
+              {busy ? 'Checking…' : 'Use folder'}
+            </button>
+          </div>
+          {changing && (
+            <button onClick={() => { setChanging(false); setErr(null); }} className="text-sm text-muted underline">
+              Cancel
+            </button>
+          )}
         </div>
       ) : (
-        <button onClick={scan} disabled={busy} className="btn-primary w-full">
-          {busy ? 'Scanning…' : '🔍 Scan Drive folder'}
-        </button>
+        <>
+          <button onClick={scan} disabled={busy} className="btn-primary w-full">
+            {busy ? 'Scanning…' : '🔍 Scan Drive folder'}
+          </button>
+          {gs?.drive_import_folder_name && (
+            <p className="mt-2 text-sm text-muted">
+              Folder: <span className="font-medium">{gs.drive_import_folder_name}</span> ·{' '}
+              <button onClick={() => setChanging(true)} className="underline">Change</button>
+            </p>
+          )}
+        </>
       )}
       {summary && (
         <div className="mt-3 space-y-1 text-sm">

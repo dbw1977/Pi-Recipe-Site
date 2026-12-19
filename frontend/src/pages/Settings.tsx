@@ -529,7 +529,7 @@ function GoogleCard() {
           <ul className="space-y-1 text-sm">
             <li className={status.drive_import_ready ? 'text-herb' : 'text-muted'}>
               {status.drive_import_ready ? '✓' : '•'} Drive import{' '}
-              {status.drive_import_ready ? 'ready' : status.drive_import_folder ? '' : '— set DRIVE_FOLDER_ID in .env'}
+              {status.drive_import_ready ? 'ready' : status.drive_import_folder ? '' : '— choose a folder on the Import page'}
             </li>
             <li className={status.drive_backup_ready ? 'text-herb' : 'text-muted'}>
               {status.drive_backup_ready ? '✓' : '•'} Drive backup {status.drive_backup_ready ? 'ready — pick it under Backups' : ''}

@@ -27,7 +27,8 @@ def status() -> dict:
         "configured": drive.client_configured(),          # client_secret.json present
         "authorized": authorized,                          # a Google account is connected
         "reconnect_needed": dead,                          # ...and must sign in again
-        "drive_import_folder": bool(config.DRIVE_FOLDER_ID),
+        "drive_import_folder": bool(drive.import_folder_id()),
+        "drive_import_folder_name": drive.import_folder_name(),
         "drive_backup_folder": True,                       # the app makes its own folder by name
         "drive_import_ready": drive.available() and authorized and not dead,
         "drive_backup_ready": drive.client_configured() and authorized and not dead,

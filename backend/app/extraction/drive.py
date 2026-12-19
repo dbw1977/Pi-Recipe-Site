@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -35,9 +36,95 @@ def client_configured() -> bool:
     return bool(config.GOOGLE_CLIENT_SECRETS)
 
 
+_FOLDER_ID_KEY = "import.drive_folder_id"
+_FOLDER_NAME_KEY = "import.drive_folder_name"
+
+
+def _setting(key: str) -> str:
+    # Local import: db imports config, and this module is imported very early.
+    from ..db import get_connection
+
+    try:
+        conn = get_connection()
+        try:
+            row = conn.execute("SELECT value FROM app_setting WHERE key = ?", (key,)).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return ""
+    return (row["value"] if row else "") or ""
+
+
+def import_folder_id() -> str:
+    """The Drive folder to scan for recipes: the one pasted in the app, else DRIVE_FOLDER_ID from .env."""
+    return _setting(_FOLDER_ID_KEY) or config.DRIVE_FOLDER_ID
+
+
+def import_folder_name() -> str:
+    return _setting(_FOLDER_NAME_KEY) if _setting(_FOLDER_ID_KEY) else ""
+
+
 def available() -> bool:
     """Configured enough to attempt Drive IMPORT (client secrets + a target folder)."""
-    return bool(config.GOOGLE_CLIENT_SECRETS and config.DRIVE_FOLDER_ID)
+    return bool(config.GOOGLE_CLIENT_SECRETS and import_folder_id())
+
+
+_FOLDER_LINK = re.compile(r"/folders/([A-Za-z0-9_-]{10,})")
+_ID_PARAM = re.compile(r"[?&]id=([A-Za-z0-9_-]{10,})")
+_BARE_ID = re.compile(r"[A-Za-z0-9_-]{10,}")
+
+
+def parse_folder_id(text: str) -> str:
+    """Pull a folder id out of whatever was pasted: a share link, an address-bar link, or the bare id."""
+    t = (text or "").strip()
+    if not t:
+        raise FeatureUnavailable("Paste the link to your Drive folder.", needs="folder link")
+    if "/file/d/" in t or "/document/d/" in t or "/spreadsheets/d/" in t:
+        raise FeatureUnavailable(
+            "That's a link to a single file. Open the folder in Google Drive and copy its link "
+            "(right-click the folder → Share → Copy link).", needs="folder link")
+    for rx in (_FOLDER_LINK, _ID_PARAM):
+        m = rx.search(t)
+        if m:
+            return m.group(1)
+    if _BARE_ID.fullmatch(t):
+        return t
+    raise FeatureUnavailable(
+        "That doesn't look like a Google Drive folder link. It should look like "
+        "https://drive.google.com/drive/folders/…", needs="folder link")
+
+
+def set_import_folder(conn: sqlite3.Connection, link: str, service=None) -> str:
+    """Check the pasted folder is real and readable with the connected Google account, remember it,
+    and return its name."""
+    _require_client_secrets()
+    folder_id = parse_folder_id(link)
+    if service is None:
+        creds = _load_credentials()
+        _, _, _, build, _ = _lazy_imports()
+        service = build("drive", "v3", credentials=creds, cache_discovery=False)
+    try:
+        f = service.files().get(fileId=folder_id, fields="id,name,mimeType,trashed").execute()
+    except Exception as e:
+        status = getattr(getattr(e, "resp", None), "status", None)
+        if status in (403, 404):
+            raise FeatureUnavailable(
+                "Google can't open that folder. Make sure you're connected as the Google account "
+                "that owns it (or that it's shared with), then try again.", needs="folder access") from e
+        raise
+    if f.get("trashed") or f.get("mimeType") != "application/vnd.google-apps.folder":
+        raise FeatureUnavailable("That link isn't a Drive folder (or it's in the trash).", needs="folder link")
+    for key, value in ((_FOLDER_ID_KEY, f["id"]), (_FOLDER_NAME_KEY, f.get("name", ""))):
+        conn.execute(
+            "INSERT INTO app_setting(key, value, updated_at) VALUES (?, ?, datetime('now')) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (key, value),
+        )
+    return f.get("name", "")
+
+
+def clear_import_folder(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM app_setting WHERE key IN (?, ?)", (_FOLDER_ID_KEY, _FOLDER_NAME_KEY))
 
 
 def _require_client_secrets() -> None:
@@ -51,10 +138,10 @@ def _require_client_secrets() -> None:
 
 def _require_configured() -> None:
     _require_client_secrets()
-    if not config.DRIVE_FOLDER_ID:
+    if not import_folder_id():
         raise FeatureUnavailable(
-            "Set DRIVE_FOLDER_ID to the id of your Drive 'Recipes' folder.",
-            needs="DRIVE_FOLDER_ID",
+            "Choose your Drive recipes folder on the Import page (paste its link).",
+            needs="Drive folder",
         )
 
 
@@ -291,7 +378,7 @@ def scan(conn: sqlite3.Connection, persist) -> dict:
     processed = {r["file_id"] for r in conn.execute("SELECT file_id FROM drive_processed")}
     tag_index = load_tag_index(conn)
 
-    q = f"'{config.DRIVE_FOLDER_ID}' in parents and trashed = false"
+    q = f"'{import_folder_id()}' in parents and trashed = false"
     resp = service.files().list(
         q=q, fields="files(id, name, mimeType)", pageSize=200
     ).execute()

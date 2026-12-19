@@ -224,7 +224,7 @@ Enable them by adding keys to `.env` (see `.env.example`). Easiest first:
 | **Screenshot** | `ANTHROPIC_API_KEY` | Claude vision reads the image(s). Select **multiple** screenshots of one recipe (caption + steps on separate screens) and they're combined into a single recipe. |
 | **Video** | `ANTHROPIC_API_KEY` + `ffmpeg` (+ optional whisper.cpp) | ffmpeg samples frames from a downloaded clip and Claude **watches** them; if whisper.cpp is configured it also **transcribes the narration** and Claude reads that too — so it captures spoken amounts/steps, not just on-screen text. Frames-only without whisper. `sudo apt install ffmpeg`. |
 | **Voice** | `WHISPER_BIN` + `WHISPER_MODEL` + `ANTHROPIC_API_KEY` | whisper.cpp transcribes locally, Claude structures. |
-| **Google Drive** | `GOOGLE_CLIENT_SECRETS` + `DRIVE_FOLDER_ID` | One-time OAuth, then a manual "Scan" button. |
+| **Google Drive** | `GOOGLE_CLIENT_SECRETS` | One-time OAuth, then paste your recipes folder's link on the Import page and press "Scan". |
 
 The screenshot/video importer also takes an optional **cover photo** — add a picture of the
 finished dish and it becomes the recipe's hero image (otherwise the screenshot, or a frame
@@ -249,7 +249,7 @@ create an OAuth **Desktop app** client in Google Cloud (Google rejects `http://r
 redirects, so the app uses a copy-paste code flow with a `localhost` redirect), **publish the app**
 (Google Auth Platform → Audience → *Publish app*; left in *Testing*, Google expires the sign-in after
 7 days and Drive backups quietly start failing with `invalid_grant`), download its
-`client_secret.json`, set `GOOGLE_CLIENT_SECRETS` (+ `DRIVE_FOLDER_ID` for import; the backup
+`client_secret.json`, set `GOOGLE_CLIENT_SECRETS` (for import, paste the folder link on the Import page — `DRIVE_FOLDER_ID` still works as a fallback; the backup
 folder is chosen in the app), restart, then **Settings → Google account → Connect
 Google** in the app: approve in the popup, and paste back the code (or the whole `localhost`
 URL) from your browser's address bar. The import scan reads **only** the recipes folder and
