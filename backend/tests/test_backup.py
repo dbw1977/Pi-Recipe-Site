@@ -5,6 +5,7 @@ on the Pi."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -266,14 +267,15 @@ def test_backup_folder_inside_the_photo_folder_is_not_zipped_into_itself(client:
         assert not [n for n in z.namelist() if "backups" in n]
 
 
-def test_each_run_replaces_the_one_file(client: TestClient):
+def test_each_run_writes_a_new_current_file_and_moves_the_old_one_aside(client: TestClient):
     _recipe(client, "First")
     backup.run_now({"local"})
     first = _archive_path().read_bytes()
     _recipe(client, "Second")
     backup.run_now({"local"})
     assert _archive_path().read_bytes() != first
-    assert len(list(_archive_path().parent.iterdir())) == 1
+    assert (_archive_path().parent / "recipes-backup.1.zip").read_bytes() == first
+    assert len(list(_archive_path().parent.iterdir())) == 2  # current + previous, nothing else
 
 
 def test_a_failed_run_never_destroys_the_last_good_backup(client: TestClient, monkeypatch):
@@ -290,6 +292,67 @@ def test_a_failed_run_never_destroys_the_last_good_backup(client: TestClient, mo
     assert _archive_path().read_bytes() == good  # untouched
     assert [p.name for p in _archive_path().parent.iterdir()] == [config.BACKUP_FILENAME]  # no .partial left
     assert _log("local")[-1]["ok"] == 0
+
+
+def _local_files():
+    return sorted(p.name for p in _archive_path().parent.iterdir())
+
+
+def test_local_keeps_the_current_and_the_previous_backup_and_no_more(client: TestClient):
+    seen = []
+    for n in range(3):
+        _recipe(client, title=f"Run {n}")
+        assert backup.run_now({"local"})["local"].ok
+        seen.append(_archive_path().read_bytes())
+        if n == 0:
+            assert _local_files() == [config.BACKUP_FILENAME]
+        else:
+            assert _local_files() == ["recipes-backup.1.zip", config.BACKUP_FILENAME]
+            assert (_archive_path().parent / "recipes-backup.1.zip").read_bytes() == seen[n - 1]
+    for name in _local_files():  # every kept file is a complete, readable archive
+        assert zipfile.is_zipfile(_archive_path().parent / name)
+
+
+def test_local_keep_one_overwrites_like_before(client: TestClient, monkeypatch):
+    monkeypatch.setattr(config, "BACKUP_KEEP", 1)
+    backup.run_now({"local"})
+    backup.run_now({"local"})
+    assert _local_files() == [config.BACKUP_FILENAME]
+
+
+def test_lowering_keep_prunes_older_local_backups(client: TestClient, monkeypatch):
+    monkeypatch.setattr(config, "BACKUP_KEEP", 4)
+    for _ in range(4):
+        backup.run_now({"local"})
+    assert len(_local_files()) == 4
+    monkeypatch.setattr(config, "BACKUP_KEEP", 2)
+    backup.run_now({"local"})
+    assert _local_files() == ["recipes-backup.1.zip", config.BACKUP_FILENAME]
+
+
+def test_a_failed_local_backup_keeps_both_existing_ones(client: TestClient, monkeypatch):
+    backup.run_now({"local"})
+    backup.run_now({"local"})
+    before = {n: (_archive_path().parent / n).read_bytes() for n in _local_files()}
+    monkeypatch.setattr(backup, "verify_archive", lambda p: (_ for _ in ()).throw(backup.BackupError("bad")))
+    assert not backup.run_now({"local"})["local"].ok
+    assert {n: (_archive_path().parent / n).read_bytes() for n in _local_files()} == before
+
+
+def test_current_backup_is_restored_if_the_final_swap_fails(client: TestClient, monkeypatch):
+    backup.run_now({"local"})
+    good = _archive_path().read_bytes()
+    real = os.replace
+
+    def flaky(src, dst):
+        if str(src).endswith(".partial"):
+            raise OSError("disk hiccup")
+        return real(src, dst)
+    monkeypatch.setattr(backup.os, "replace", flaky)
+    assert not backup.run_now({"local"})["local"].ok
+    monkeypatch.setattr(backup.os, "replace", real)
+    assert _archive_path().read_bytes() == good
+    assert _local_files() == [config.BACKUP_FILENAME]
 
 
 def test_not_enough_free_space_fails_clearly_and_keeps_the_old_backup(client: TestClient, monkeypatch):
@@ -438,6 +501,7 @@ class FakeDrive:
         self.lie_about_size: int | None = None
         self.creates = 0
         self.updates = 0
+        self.deletes = 0
 
     def files(self):
         return self
@@ -454,6 +518,14 @@ class FakeDrive:
 
     def list(self, q, fields=None, pageSize=None, orderBy=None):
         self.queries.append(q)
+        m = re.match(r"'([^']+)' in parents and trashed = false", q)
+        if m:  # everything in one folder (what the rotation looks at)
+            hits = [
+                {"id": i, "name": v["name"]}
+                for i, v in self.items.items()
+                if v.get("parent") == m.group(1) and not v["trashed"] and not v.get("folder")
+            ]
+            return _Req(lambda: {"files": hits})
         name = self._name(q)
         is_folder = "mimeType = 'application/vnd.google-apps.folder'" in q
         hits = [
@@ -479,10 +551,19 @@ class FakeDrive:
         fid = self._new(name=body["name"], parent=body["parents"][0], data=media_body.getbytes(0, media_body.size()))
         return _Req(lambda: self._resp(fid), chunked=True)
 
-    def update(self, fileId, media_body, fields=None):
+    def update(self, fileId, body=None, media_body=None, fields=None):
         self.updates += 1
-        self.items[fileId]["data"] = media_body.getbytes(0, media_body.size())
+        if body and "name" in body:  # a rename
+            self.items[fileId]["name"] = body["name"]
+        if media_body is not None:
+            self.items[fileId]["data"] = media_body.getbytes(0, media_body.size())
         return _Req(lambda: self._resp(fileId), chunked=True)
+
+    def delete(self, fileId):
+        def go():
+            self.deletes += 1
+            del self.items[fileId]
+        return _Req(go)
 
     def _resp(self, fid):
         size = self.lie_about_size if self.lie_about_size is not None else len(self.items[fid]["data"])
@@ -532,12 +613,53 @@ def test_drive_backup_creates_the_named_folder_and_uploads_the_zip(client, fake_
     assert _log("drive")[-1]["ok"] == 1
 
 
-def test_second_drive_run_replaces_the_file_instead_of_piling_up(client, fake_drive):
+def _drive_names(d: FakeDrive):
+    return sorted(f["name"] for f in _drive_files(d))
+
+
+def test_drive_keeps_the_current_and_the_previous_backup_and_no_more(client, fake_drive):
+    _configure(drive_enabled=True, local_enabled=False)
+    cur, prev = config.BACKUP_FILENAME, "recipes-backup.1.zip"
+    contents = []
+    for n in range(3):
+        _recipe(client, title=f"Run {n}")
+        backup.run_now({"drive"})
+        by_name = {f["name"]: f for f in _drive_files(fake_drive)}
+        contents.append(by_name[cur]["data"])
+        assert len(_folders(fake_drive)) == 1
+        if n == 0:
+            assert sorted(by_name) == [cur]
+        else:
+            assert sorted(by_name) == sorted([cur, prev])
+            assert by_name[prev]["data"] == contents[n - 1]  # the previous run's file, moved aside
+    assert fake_drive.deletes >= 1  # the third run dropped the oldest — it did not pile up
+
+
+def test_drive_keep_one_replaces_the_file_like_before(client, fake_drive, monkeypatch):
+    monkeypatch.setattr(config, "BACKUP_KEEP", 1)
     _configure(drive_enabled=True, local_enabled=False)
     backup.run_now({"drive"})
     backup.run_now({"drive"})
-    assert len(_folders(fake_drive)) == 1 and len(_drive_files(fake_drive)) == 1
-    assert fake_drive.updates == 1  # the existing file was updated (Drive keeps its version history)
+    assert _drive_names(fake_drive) == [config.BACKUP_FILENAME]
+
+
+def test_drive_keep_three_keeps_two_older_ones(client, fake_drive, monkeypatch):
+    monkeypatch.setattr(config, "BACKUP_KEEP", 3)
+    _configure(drive_enabled=True, local_enabled=False)
+    for _ in range(5):
+        backup.run_now({"drive"})
+    assert _drive_names(fake_drive) == ["recipes-backup.1.zip", "recipes-backup.2.zip", config.BACKUP_FILENAME]
+
+
+def test_a_failed_drive_upload_leaves_the_existing_backups_alone(client, fake_drive):
+    _configure(drive_enabled=True, local_enabled=False)
+    backup.run_now({"drive"})
+    backup.run_now({"drive"})
+    before = {f["name"]: f["data"] for f in _drive_files(fake_drive)}
+    fake_drive.lie_about_size = 5
+    res = backup.run_now({"drive"})["drive"]
+    assert not res.ok
+    assert {f["name"]: f["data"] for f in _drive_files(fake_drive)} == before  # nothing renamed or lost
 
 
 def test_a_deleted_drive_folder_is_recreated(client, fake_drive):

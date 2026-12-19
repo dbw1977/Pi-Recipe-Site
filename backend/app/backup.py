@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -252,6 +253,39 @@ def _exclude_dirs(settings: backup_settings.BackupSettings) -> list[Path]:
     return dirs
 
 
+def _numbered(i: int) -> str:
+    """Name of the i-th previous backup: recipes-backup.zip -> recipes-backup.1.zip (newest old one is 1)."""
+    p = Path(ARCHIVE_NAME)
+    return f"{p.stem}.{i}{p.suffix}"
+
+
+def _old_index(name: str) -> int | None:
+    """Which previous-backup slot a file name is (1, 2, …), or None if it isn't one of ours."""
+    p = Path(ARCHIVE_NAME)
+    m = re.fullmatch(rf"{re.escape(p.stem)}\.(\d+){re.escape(p.suffix)}", name)
+    return int(m.group(1)) if m and int(m.group(1)) >= 1 else None
+
+
+def _rotate_local(target_dir: Path, keep: int) -> bool:
+    """Make room for a new backup: current -> .1, .1 -> .2 … and drop anything past `keep` in total.
+    Plain renames (`os.replace`), never links — NAS filesystems can't be trusted with those.
+    Returns True if the current backup was moved aside (so the caller can put it back on failure)."""
+    olds = keep - 1  # how many previous backups survive alongside the new one
+    for f in target_dir.iterdir():
+        i = _old_index(f.name)
+        if i is not None and i > olds:
+            f.unlink(missing_ok=True)
+    final = target_dir / ARCHIVE_NAME
+    if olds < 1 or not final.exists():
+        return False
+    for i in range(olds - 1, 0, -1):  # highest first, so nothing is overwritten before it moves
+        src = target_dir / _numbered(i)
+        if src.exists():
+            os.replace(src, target_dir / _numbered(i + 1))
+    os.replace(final, target_dir / _numbered(1))
+    return True
+
+
 def _write_local(settings: backup_settings.BackupSettings) -> tuple[Path, dict]:
     target_dir = backup_settings.check_local_dir(settings.local_dir)
     partial = target_dir / f".{ARCHIVE_NAME}.partial"
@@ -259,7 +293,15 @@ def _write_local(settings: backup_settings.BackupSettings) -> tuple[Path, dict]:
     try:
         manifest = build_archive(partial, include_media=settings.include_media, exclude=_exclude_dirs(settings))
         verify_archive(partial)
-        os.replace(partial, final)  # atomic: the old backup stays intact until this instant
+        # Only now — the new backup is built and checked — is anything older touched, so a failed
+        # run can never cost us the backups we already have.
+        rotated = _rotate_local(target_dir, config.BACKUP_KEEP)
+        try:
+            os.replace(partial, final)  # atomic: no moment where there is no current backup file
+        except Exception:
+            if rotated:
+                os.replace(target_dir / _numbered(1), final)  # put the current one back
+            raise
     finally:
         partial.unlink(missing_ok=True)
     return final, manifest
@@ -316,28 +358,57 @@ def _ensure_drive_folder(service, settings: backup_settings.BackupSettings) -> s
 
 
 def _upload_drive(service, path: Path, folder_id: str) -> str:
-    """Replace the single backup file in the folder (or create it). Resumable, so a multi-hundred-MB
-    archive survives a flaky connection; `update` keeps Drive's version history for rollback."""
+    """Upload the new backup, then rotate: it becomes the current file, the old current becomes
+    `.1`, and anything beyond BACKUP_KEEP is deleted. Resumable, so a multi-hundred-MB archive
+    survives a flaky connection. The new file goes up under a temporary name first and nothing
+    older is touched until Google confirms it stored every byte — a failed upload costs nothing."""
     from googleapiclient.http import MediaFileUpload
 
-    q = f"name = '{_q(ARCHIVE_NAME)}' and '{folder_id}' in parents and trashed = false"
-    existing = service.files().list(q=q, fields="files(id)").execute().get("files", [])
+    incoming = f".{ARCHIVE_NAME}.incoming"
+    keep = config.BACKUP_KEEP
+    olds = keep - 1
+    in_folder = service.files().list(
+        q=f"'{folder_id}' in parents and trashed = false", pageSize=200, fields="files(id,name)"
+    ).execute().get("files", [])
+    current = [f for f in in_folder if f["name"] == ARCHIVE_NAME]
+    previous = sorted(
+        ((i, f) for f in in_folder if (i := _old_index(f["name"])) is not None), key=lambda t: t[0]
+    )
+    leftovers = [f for f in in_folder if f["name"] == incoming]  # from a run that died mid-upload
+    for f in leftovers:
+        service.files().delete(fileId=f["id"]).execute()
+
     media = MediaFileUpload(str(path), mimetype="application/zip", resumable=True, chunksize=8 * 1024 * 1024)
-    fields = "id,size"
-    if existing:
-        req = service.files().update(fileId=existing[0]["id"], media_body=media, fields=fields)
-    else:
-        meta = {"name": ARCHIVE_NAME, "parents": [folder_id]}
-        req = service.files().create(body=meta, media_body=media, fields=fields)
+    req = service.files().create(body={"name": incoming, "parents": [folder_id]}, media_body=media, fields="id,size")
     response = None
     while response is None:
         status, response = req.next_chunk()
         if status:
             _step(f"Uploading to Google Drive… {int(status.progress() * 100)}%")
+    new_id = response["id"]
     sent = int(response.get("size", -1))
     if sent != path.stat().st_size:
+        service.files().delete(fileId=new_id).execute()
         raise BackupError(f"Google Drive stored {sent} bytes but the backup is {path.stat().st_size} — upload not trusted.")
-    return response["id"]
+
+    _step("Tidying old backups on Google Drive…")
+    rename = lambda fid, name: service.files().update(fileId=fid, body={"name": name}, fields="id").execute()
+    drop: list[str] = []
+    for i, f in reversed(previous):  # highest first, so a slot is free before it is needed
+        if i < olds:
+            rename(f["id"], _numbered(i + 1))
+        else:
+            drop.append(f["id"])
+    if current:
+        if olds >= 1:
+            rename(current[0]["id"], _numbered(1))
+        else:
+            drop.append(current[0]["id"])
+        drop.extend(c["id"] for c in current[1:])  # strays with the same name
+    rename(new_id, ARCHIVE_NAME)
+    for fid in drop:
+        service.files().delete(fileId=fid).execute()  # permanent: a trashed copy would still use quota
+    return new_id
 
 
 # --------------------------------------------------------------------------- #

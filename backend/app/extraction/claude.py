@@ -104,6 +104,14 @@ def _translate_api_error(e: Exception) -> Exception:
         return FeatureUnavailable("Anthropic is rate-limiting right now — wait a moment and try again.")
     if isinstance(e, anthropic.APIConnectionError):
         return FeatureUnavailable("Couldn't reach the Anthropic API — check the Pi's internet, then try again.")
+    if isinstance(e, anthropic.BadRequestError):
+        # 400s are specific (PDF too long/protected, credit balance too low, ...): show Anthropic's own reason.
+        why = (getattr(e, "message", "") or "").strip()[:300]
+        return FeatureUnavailable(
+            "Anthropic couldn't process that request" + (f": {why}" if why else ".")
+            + " (If you just chose a PDF, it may be too large — about 32 MB or 100 pages — "
+            "password-protected, or damaged.)"
+        )
     if isinstance(e, anthropic.APIStatusError):
         return FeatureUnavailable(
             f"Anthropic returned an error (HTTP {getattr(e, 'status_code', '?')}). "
@@ -177,6 +185,24 @@ def extract_from_image(
     content = [
         {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": b64}},
         {"type": "text", "text": "Extract the recipe from this screenshot as JSON per the schema."},
+    ]
+    return _extract(content, allowed_by_category)
+
+
+_PDF_INSTRUCTION = (
+    "This PDF is a recipe — for example a recipe page printed or saved from a website. Read the whole "
+    "document and extract the one recipe as JSON per the schema. Ignore page headers and footers, "
+    "navigation, ads, comments and unrelated articles. Use the site name as source_name when it "
+    "is shown (e.g. 'NYT Cooking') and the author's name if there is no site name."
+)
+
+
+def extract_from_pdf(pdf_bytes: bytes, allowed_by_category: dict[str, list[str]]) -> ExtractedRecipe:
+    """Read a recipe PDF with Claude's native PDF support (text and layout, so no extra library)."""
+    b64 = base64.standard_b64encode(pdf_bytes).decode("ascii")
+    content = [
+        {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": b64}},
+        {"type": "text", "text": _PDF_INSTRUCTION},
     ]
     return _extract(content, allowed_by_category)
 

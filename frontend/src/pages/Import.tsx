@@ -22,7 +22,7 @@ export default function Import() {
     <div className="space-y-4">
       <h1 className="font-display text-2xl font-semibold">New recipe</h1>
       <p className="text-sm text-muted">
-        Type it in by hand, or bring one in from a link, a photo/video, a voice note, or Google
+        Type it in by hand, or bring one in from a link, a PDF, a photo/video, a voice note, or Google
         Drive. Anything you bring in lands as a <strong>draft</strong> to review — nothing
         publishes automatically.
       </p>
@@ -42,6 +42,7 @@ export default function Import() {
       <div className="pt-1 text-xs font-semibold uppercase tracking-wide text-muted">or bring one in</div>
 
       <UrlCard onImported={onImported} />
+      <PdfCard status={status} onImported={onImported} />
       <ScreenshotCard status={status} onImported={onImported} />
       <VoiceCard status={status} onImported={onImported} />
       <DriveCard />
@@ -109,6 +110,52 @@ function UrlCard({ onImported }: { onImported: (r: ImportResponse) => void }) {
           {busy ? '…' : 'Import'}
         </button>
       </div>
+      <ErrorLine msg={err} />
+    </Card>
+  );
+}
+
+// --- PDF --------------------------------------------------------------------
+function PdfCard({
+  status, onImported,
+}: {
+  status: ImportStatus | null; onImported: (r: ImportResponse) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const pick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      onImported(await api.importPdf(file));
+    } catch (er) {
+      setErr((er as Error).message);
+    } finally {
+      setBusy(false);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
+  return (
+    <Card
+      title="From a PDF"
+      subtitle="A recipe page saved or printed as a PDF — handy for sites that block links, like NYT Cooking."
+      disabled={!!status && status.pdf === false}
+      disabledHint="Needs an Anthropic API key (ANTHROPIC_API_KEY) in your .env."
+    >
+      <input ref={fileRef} type="file" accept="application/pdf,.pdf" className="hidden" onChange={pick} />
+      <button onClick={() => fileRef.current?.click()} disabled={busy} className="btn-primary w-full">
+        {busy ? 'Reading…' : '📄 Choose a PDF'}
+      </button>
+      <p className="mt-2 text-xs text-muted">
+        To make one: open the recipe while signed in, then <strong>Print → Save as PDF</strong> (Mac: the
+        PDF menu in the print box; iPhone: Share → Print, then pinch the preview to open it as a PDF
+        and save). One recipe per PDF. Pictures in the PDF aren't kept — add a photo on the review screen.
+      </p>
       <ErrorLine msg={err} />
     </Card>
   );

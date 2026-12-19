@@ -65,6 +65,8 @@ ANTHROPIC_FALLBACK_MODEL = os.environ.get("ANTHROPIC_FALLBACK_MODEL", "claude-so
 # runs well past 2,000 tokens; a cap that's too low cuts the JSON off mid-way and the import fails with
 # "Claude did not return valid recipe JSON". You're only billed for tokens actually written.
 ANTHROPIC_MAX_TOKENS = int(os.environ.get("ANTHROPIC_MAX_TOKENS", "8192"))
+# Largest PDF accepted for import. (Claude itself takes about 32 MB / 100 pages per request.)
+PDF_MAX_MB = int(os.environ.get("PDF_MAX_MB", "20"))
 # Recipe generation (Chunk F, spec §18) is a reasoning task — use a stronger model than the
 # Haiku extraction default. Sonnet by default; configurable (escalate to Opus if you like).
 ANTHROPIC_BUILDER_MODEL = os.environ.get("ANTHROPIC_BUILDER_MODEL", "claude-sonnet-5").strip()
@@ -118,10 +120,14 @@ def thumbs_dir() -> Path:
 
 # Backups (spec §11). The destination folder, Drive folder name and weekly schedule are set in
 # the admin console (Settings → Backups) and stored in the DB. These env values are only the
-# starting defaults. The backup is ONE file, replaced each run; the DB itself never lives here.
+# starting defaults. Each run writes a fresh file and keeps BACKUP_KEEP in total (default: the
+# current one and the previous one); the DB itself never lives here.
 BACKUP_LOCAL_DIR = Path(
     os.environ.get("BACKUP_LOCAL_DIR", str(MEDIA_ROOT / "backups"))
 ).expanduser()
+# How many backups to keep in total (the current one plus older ones), locally and on Drive.
+# 2 = current + previous. 1 = keep only the latest.
+BACKUP_KEEP = max(1, int(os.environ.get("BACKUP_KEEP", "2")))
 BACKUP_FILENAME = os.environ.get(
     "BACKUP_FILENAME", os.environ.get("DRIVE_BACKUP_FILENAME", "recipes-backup.zip")
 ).strip()

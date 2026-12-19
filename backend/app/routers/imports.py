@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from .. import crud, crud_places
 from ..db import get_connection, transaction
-from ..extraction import claude, drive, url_import, video, voice
+from ..extraction import claude, drive, pdf_import, url_import, video, voice
 from ..extraction.errors import ExtractionError, FeatureUnavailable
 from ..extraction.screenshot import import_screenshots
 from ..extraction.place_import import import_place_screenshots
@@ -59,6 +59,7 @@ def status() -> dict:
         "url": True,  # offline scraper always works; AI fallback if Claude is on
         "claude": claude.available(),
         "screenshot": claude.available(),
+        "pdf": claude.available(),
         "video": claude.available() and video.frames_available(),
         "voice_transcription": voice.transcription_available(),
         "voice": voice.transcription_available() and claude.available(),
@@ -123,6 +124,26 @@ async def import_screenshot_endpoint(
         raise HTTPException(status_code=503, detail=e.message)
     except ExtractionError as e:
         return _persist_stub(e, source_type="video" if is_video else "instagram")
+    finally:
+        conn.close()
+    return _persist(result)
+
+
+# --------------------------------------------------------------------------- #
+# PDF (a recipe page printed/saved as a PDF — e.g. from a site that blocks scraping)
+# --------------------------------------------------------------------------- #
+@router.post("/pdf")
+async def import_pdf_endpoint(file: UploadFile = File(...)):
+    data = await file.read()
+    conn = get_connection()
+    try:
+        result = pdf_import.import_pdf(conn, data)
+    except pdf_import.NotAPdf as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except FeatureUnavailable as e:
+        raise HTTPException(status_code=503, detail=e.message)
+    except ExtractionError as e:
+        return _persist_stub(e, source_type="pdf")
     finally:
         conn.close()
     return _persist(result)

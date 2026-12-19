@@ -220,6 +220,7 @@ Enable them by adding keys to `.env` (see `.env.example`). Easiest first:
 | Path | Needs | Notes |
 |---|---|---|
 | **URL** | *nothing* for supported sites | Uses `recipe-scrapers` offline. Unsupported sites (and Reddit posts) use the Claude fallback (needs the Anthropic key). |
+| **PDF** | `ANTHROPIC_API_KEY` | For sites that block scraping (e.g. a paid NYT Cooking page): print the page to PDF in your browser and upload the file. Claude reads the PDF directly; pictures in it aren't kept (add a cover photo afterwards). Limit `PDF_MAX_MB` (default 20). Lands as a draft like every import. |
 | **Screenshot** | `ANTHROPIC_API_KEY` | Claude vision reads the image(s). Select **multiple** screenshots of one recipe (caption + steps on separate screens) and they're combined into a single recipe. |
 | **Video** | `ANTHROPIC_API_KEY` + `ffmpeg` (+ optional whisper.cpp) | ffmpeg samples frames from a downloaded clip and Claude **watches** them; if whisper.cpp is configured it also **transcribes the narration** and Claude reads that too — so it captures spoken amounts/steps, not just on-screen text. Frames-only without whisper. `sudo apt install ffmpeg`. |
 | **Voice** | `WHISPER_BIN` + `WHISPER_MODEL` + `ANTHROPIC_API_KEY` | whisper.cpp transcribes locally, Claude structures. |
@@ -271,7 +272,7 @@ Makes the app pleasant to live with and the data genuinely safe.
 - **NAS media mount** — set `MEDIA_ROOT` to a mounted NAS path; the DB stores only relative
   paths, so originals resolve through the mount. The **database always stays on local disk**.
 - **Backups** — set up in the app (**Settings → Backups**): one file, `recipes-backup.zip`
-  (database + photos), replaced each run. See [Backups](#backups-set-up-in-the-app) below.
+  (database + photos); the latest and the one before it are kept. See [Backups](#backups-set-up-in-the-app) below.
 
 ### Mount the NAS for media (optional, OMV example)
 
@@ -292,7 +293,12 @@ Everything is chosen on **Settings → Backups** — no `.env` or systemd editin
   then. A folder on the Pi's own SD card is flagged: it would die with the Pi, so use a NAS/USB
   path or add Google Drive. For Drive, give a folder name; the app creates it in your Drive
   (Drive keeps version history of the file).
-- **One file, replaced each time** — `recipes-backup.zip` holds the database, the photos
+- **Current + previous** — the newest backup is `recipes-backup.zip`; each run moves the one before
+  it to `recipes-backup.1.zip` and deletes anything older (same on Drive, where deletes are
+  permanent so nothing lingers in the trash). The new backup is only swapped in after it's
+  built and checked, so a failed run never costs you an existing one. Set `BACKUP_KEEP` in
+  `.env` to change how many are kept in total (default `2`; `1` = only the latest).
+  Each file is a complete backup — `recipes-backup.zip` holds the database, the photos
   (optional, on by default — needed to rebuild a new Pi), and a manifest. It's built under a
   temporary name, checked, and only then swapped in, so a failed run never destroys the last
   good backup. It needs free space of about the archive size; if there isn't enough, it fails

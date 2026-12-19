@@ -92,6 +92,7 @@ export interface ImportStatus {
   url: boolean;
   claude: boolean;
   screenshot: boolean;
+  pdf?: boolean;
   video: boolean;
   voice: boolean;
   voice_transcription: boolean;
@@ -468,6 +469,11 @@ export const api = {
     files.forEach((f) => form.append('file', f));
     if (cover) form.append('extra', cover);
     return postForm<ImportResponse>('/api/imports/screenshot', form);
+  },
+  importPdf(file: File): Promise<ImportResponse> {
+    const form = new FormData();
+    form.append('file', file);
+    return postForm<ImportResponse>('/api/imports/pdf', form);
   },
   importVoice(file: File, photos: File[] = []): Promise<ImportResponse> {
     const form = new FormData();
